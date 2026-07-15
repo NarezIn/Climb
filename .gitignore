@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+
+# Virtual environment
+.venv/
+
+# Data (raw captures, ingested images, annotations, exported datasets)
+data/
+
+# Model weights and training runs
+*.pt
+*.onnx
+weights/
+runs/
+
+# Secrets
+.env
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini

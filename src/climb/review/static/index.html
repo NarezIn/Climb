@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Climb — hold review</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px system-ui, sans-serif; display: flex; height: 100vh; background: #1e1e24; color: #eee; }
+  #sidebar { width: 240px; overflow-y: auto; background: #26262e; padding: 8px; flex-shrink: 0; }
+  #sidebar h2 { font-size: 14px; margin: 4px 0 8px; }
+  .img-item { padding: 6px 8px; border-radius: 6px; cursor: pointer; margin-bottom: 4px; }
+  .img-item:hover { background: #34343e; }
+  .img-item.active { background: #3d3d4d; }
+  .badge { float: right; font-size: 11px; padding: 1px 6px; border-radius: 8px; }
+  .badge.verified { background: #2e7d32; } .badge.proposed { background: #b26a00; } .badge.unlabeled { background: #555; }
+  #main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  #toolbar { padding: 8px 12px; background: #26262e; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  #toolbar label { font-size: 12px; color: #aaa; }
+  select, input[type=text] { background: #1e1e24; color: #eee; border: 1px solid #444; border-radius: 4px; padding: 3px 6px; }
+  button { background: #4a6cf7; border: 0; color: #fff; padding: 5px 14px; border-radius: 5px; cursor: pointer; }
+  button:hover { background: #3a5ae0; }
+  button.secondary { background: #444; }
+  #canvas-wrap { flex: 1; overflow: auto; position: relative; }
+  canvas { display: block; cursor: crosshair; }
+  #help { font-size: 11px; color: #888; padding: 4px 12px; }
+  #status { margin-left: auto; font-size: 12px; color: #8f8; }
+</style>
+</head>
+<body>
+<div id="sidebar"><h2>Images</h2><div id="img-list"></div></div>
+<div id="main">
+  <div id="toolbar">
+    <label>Type
+      <select id="hold-type">
+        <option>jug</option><option>crimp</option><option>sloper</option>
+        <option>pinch</option><option>pocket</option><option>edge</option><option>unknown</option>
+      </select>
+    </label>
+    <label>Color <input type="text" id="color-group" size="8" value="unknown"></label>
+    <label><input type="checkbox" id="on-route"> on route</label>
+    <button id="save">Save verified</button>
+    <button id="delete" class="secondary">Delete box</button>
+    <span id="status"></span>
+  </div>
+  <div id="help">
+    Drag on empty space: new box &middot; drag box: move &middot; drag corner: resize &middot;
+    Del: delete &middot; 1-6: set type (jug/crimp/sloper/pinch/pocket/edge) &middot; R: toggle on-route &middot;
+    green = on route, orange = off route
+  </div>
+  <div id="canvas-wrap"><canvas id="canvas"></canvas></div>
+</div>
+<script>
+"use strict";
+// Lightweight box editor. State lives in `holds` (image-pixel coordinates);
+// the canvas renders at a fixed scale-to-fit and converts on the fly.
+const TYPES = ["jug", "crimp", "sloper", "pinch", "pocket", "edge", "unknown"];
+const HANDLE = 8; // px, screen space
+let images = [], currentId = null, img = new Image(), scale = 1;
+let holds = [], selected = -1, drag = null, dirty = false;
+
+const canvas = document.getElementById("canvas"), ctx = canvas.getContext("2d");
+const typeSel = document.getElementById("hold-type");
+const colorInp = document.getElementById("color-group");
+const routeChk = document.getElementById("on-route");
+
+function newHoldId() {
+  return "h_" + Array.from(crypto.getRandomValues(new Uint8Array(4)))
+    .map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function loadList() {
+  images = await (await fetch("/api/images")).json();
+  const list = document.getElementById("img-list");
+  list.innerHTML = "";
+  for (const it of images) {
+    const div = document.createElement("div");
+    div.className = "img-item" + (it.image_id === currentId ? " active" : "");
+    div.innerHTML = `<span class="badge ${it.status}">${it.status}</span>` +
+      `${it.image_id}<br><small style="color:#888">${it.gym} / ${it.route_color}${it.grade ? " / " + it.grade : ""}</small>`;
+    div.onclick = () => { if (!dirty || confirm("Discard unsaved changes?")) loadImage(it.image_id); };
+    list.appendChild(div);
+  }
+}
+
+async function loadImage(id) {
+  currentId = id; selected = -1; dirty = false;
+  const ann = await (await fetch(`/api/images/${id}/annotations`)).json();
+  holds = ann.holds.map(h => ({...h}));
+  img = new Image();
+  img.onload = () => { fitCanvas(); draw(); };
+  img.src = `/api/images/${id}/file`;
+  loadList();
+}
+
+function fitCanvas() {
+  const wrap = document.getElementById("canvas-wrap");
+  scale = Math.min(wrap.clientWidth / img.width, wrap.clientHeight / img.height, 1);
+  canvas.width = img.width * scale; canvas.height = img.height * scale;
+}
+
+function draw() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  holds.forEach((h, i) => {
+    const [x, y, w, hh] = h.bbox.map(v => v * scale);
+    ctx.lineWidth = i === selected ? 3 : 1.5;
+    ctx.strokeStyle = h.on_route ? "#4caf50" : "#ff9800";
+    ctx.strokeRect(x, y, w, hh);
+    ctx.fillStyle = ctx.strokeStyle;
+    ctx.font = "11px sans-serif";
+    ctx.fillText(`${h.hold_type} (${h.color_group})`, x + 2, y - 3);
+    if (i === selected) {
+      for (const [cx, cy] of corners(h)) {
+        ctx.fillRect(cx - HANDLE / 2, cy - HANDLE / 2, HANDLE, HANDLE);
+      }
+    }
+  });
+}
+
+function corners(h) {
+  const [x, y, w, hh] = h.bbox.map(v => v * scale);
+  return [[x, y], [x + w, y], [x, y + hh], [x + w, y + hh]];
+}
+
+function hitTest(mx, my) {
+  if (selected >= 0) {
+    const cs = corners(holds[selected]);
+    for (let c = 0; c < 4; c++) {
+      if (Math.abs(mx - cs[c][0]) <= HANDLE && Math.abs(my - cs[c][1]) <= HANDLE)
+        return {kind: "resize", index: selected, corner: c};
+    }
+  }
+  for (let i = holds.length - 1; i >= 0; i--) {
+    const [x, y, w, hh] = holds[i].bbox.map(v => v * scale);
+    if (mx >= x && mx <= x + w && my >= y && my <= y + hh)
+      return {kind: "move", index: i};
+  }
+  return null;
+}
+
+function syncToolbar() {
+  if (selected < 0) return;
+  const h = holds[selected];
+  typeSel.value = h.hold_type; colorInp.value = h.color_group; routeChk.checked = h.on_route;
+}
+
+canvas.addEventListener("mousedown", e => {
+  const r = canvas.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+  const hit = hitTest(mx, my);
+  if (hit) {
+    selected = hit.index; syncToolbar();
+    const b = holds[selected].bbox;
+    drag = {...hit, startX: mx, startY: my, orig: [...b]};
+  } else {
+    // start a new box; it becomes real once it has some size
+    const h = {hold_id: newHoldId(), bbox: [mx / scale, my / scale, 1, 1],
+               hold_type: typeSel.value, color_group: colorInp.value || "unknown",
+               on_route: routeChk.checked, source: "human", confidence: null};
+    holds.push(h); selected = holds.length - 1;
+    drag = {kind: "resize", index: selected, corner: 3, startX: mx, startY: my, orig: [...h.bbox], isNew: true};
+  }
+  draw();
+});
+
+canvas.addEventListener("mousemove", e => {
+  if (!drag) return;
+  const r = canvas.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+  const dx = (mx - drag.startX) / scale, dy = (my - drag.startY) / scale;
+  const h = holds[drag.index], o = drag.orig;
+  if (drag.kind === "move") {
+    h.bbox = [o[0] + dx, o[1] + dy, o[2], o[3]];
+  } else {
+    let [x0, y0, x1, y1] = [o[0], o[1], o[0] + o[2], o[1] + o[3]];
+    if (drag.corner === 0) { x0 += dx; y0 += dy; }
+    if (drag.corner === 1) { x1 += dx; y0 += dy; }
+    if (drag.corner === 2) { x0 += dx; y1 += dy; }
+    if (drag.corner === 3) { x1 += dx; y1 += dy; }
+    h.bbox = [Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0)];
+  }
+  h.source = "human"; // any human edit takes ownership of the box
+  dirty = true; draw();
+});
+
+window.addEventListener("mouseup", () => {
+  if (drag && drag.isNew) {
+    const h = holds[drag.index];
+    if (h.bbox[2] < 4 || h.bbox[3] < 4) { holds.splice(drag.index, 1); selected = -1; } // too small: was a click
+    draw();
+  }
+  drag = null;
+});
+
+function deleteSelected() {
+  if (selected < 0) return;
+  holds.splice(selected, 1); selected = -1; dirty = true; draw();
+}
+
+window.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
+  if (e.key === "Delete" || e.key === "Backspace") { deleteSelected(); }
+  else if (e.key >= "1" && e.key <= "6" && selected >= 0) {
+    holds[selected].hold_type = TYPES[+e.key - 1]; holds[selected].source = "human";
+    dirty = true; syncToolbar(); draw();
+  } else if ((e.key === "r" || e.key === "R") && selected >= 0) {
+    holds[selected].on_route = !holds[selected].on_route; holds[selected].source = "human";
+    dirty = true; syncToolbar(); draw();
+  }
+});
+
+for (const [el, ev, apply] of [
+  [typeSel, "change", h => h.hold_type = typeSel.value],
+  [colorInp, "change", h => h.color_group = colorInp.value || "unknown"],
+  [routeChk, "change", h => h.on_route = routeChk.checked],
+]) {
+  el.addEventListener(ev, () => {
+    if (selected < 0) return;
+    apply(holds[selected]); holds[selected].source = "human"; dirty = true; draw();
+  });
+}
+
+document.getElementById("delete").onclick = deleteSelected;
+document.getElementById("save").onclick = async () => {
+  if (!currentId) return;
+  const res = await fetch(`/api/images/${currentId}/annotations`, {
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({holds}),
+  });
+  const st = document.getElementById("status");
+  if (res.ok) { dirty = false; st.textContent = "saved ✓"; loadList(); }
+  else { st.textContent = "save failed: " + res.status; }
+  setTimeout(() => st.textContent = "", 3000);
+};
+
+window.addEventListener("resize", () => { if (img.width) { fitCanvas(); draw(); } });
+loadList().then(() => { if (images.length) loadImage(images[0].image_id); });
+</script>
+</body>
+</html>

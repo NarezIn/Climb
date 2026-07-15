@@ -1,0 +1,17 @@
+# Training config for the hold detector (scripts/train.py).
+# `model` is any Ultralytics-compatible checkpoint; yolo11n.pt is downloaded
+# automatically on first use. `data` defaults to the exported dataset.
+
+model: yolo11n.pt
+data: data/dataset/yolo/data.yaml
+
+# Passed straight to ultralytics YOLO.train(). --smoke overrides
+# epochs/imgsz/batch/device with tiny values.
+train_args:
+  epochs: 100
+  imgsz: 640
+  batch: 8
+  patience: 20
+  device: cpu        # set to 0 for the first CUDA GPU
+  project: runs
+  name: hold-detector

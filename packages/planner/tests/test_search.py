@@ -184,6 +184,36 @@ def test_an_unreachable_finish_reports_no_beta_rather_than_inventing_one(make_la
     assert "finish hold cannot be chained to" in result.reason
 
 
+def test_the_chain_failure_names_both_of_its_causes(make_ladder, scale) -> None:
+    """
+    The "cannot be chained to" message has to be actionable.
+
+    Two very different mistakes produce it — holds genuinely too far apart,
+    and a mis-measured calibration line — so it quotes the gap it could not
+    bridge, the limit it was measured against, and both remedies. It also
+    has to say that any hold helps, since there is no such thing as a
+    foothold as far as the planner is concerned.
+    """
+    holds = make_ladder(rungs=4, spacing_cm=130.0, width_cm=50.0, base_y_cm=475.0)
+    route = Route(
+        route_id="sparse",
+        image_ref="sparse.jpg",
+        image_width=1200,
+        image_height=2200,
+        holds=holds,
+        scale_px_per_cm=scale,
+        start_hold_ids=["l1", "r1"],
+        finish_hold_id="r3",
+    )
+
+    reason = plan_beta(route, BodyModel(height_cm=175.0)).reason
+
+    assert "cannot be chained to" in reason
+    assert "cm and one hand-move covers at most" in reason
+    assert "hands and feet alike" in reason
+    assert "calibration line" in reason
+
+
 def test_a_route_with_no_footholds_reports_no_start_position(scale) -> None:
     """Hands on the start hold but nothing for the feet is a specific failure."""
     holds = [

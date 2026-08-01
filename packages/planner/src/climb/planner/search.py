@@ -209,17 +209,42 @@ class _Search:
         self._is_plausible = make_plausibility_check(route.wall_angle_deg)
         self._placements: dict[State, Placement | None] = {}
         self._partials: dict[tuple[str, ...], bool] = {}
+        # How far a hand can get in one move — the edge length of the hold
+        # graph, and the number every "out of reach" message is measured
+        # against.
+        self.hand_move_limit_px = options.max_dynamic_travel * self.pb.arm_reach
+        self._hold_graph = self._build_hold_graph()
         self._hand_hops = self._hand_hop_counts()
+
+    def _build_hold_graph(self) -> dict[str, list[str]]:
+        """
+        Join every pair of holds a hand could move between in one go.
+
+        Note there is no such thing as a "foothold" here: the planner uses
+        every hold placed on the route for every limb, so this graph covers
+        all of them.
+
+        Returns:
+            dict[str, list[str]]: Neighbouring hold IDs per hold ID.
+        """
+        limit = self.hand_move_limit_px
+        neighbours: dict[str, list[str]] = {hold_id: [] for hold_id in self.hold_ids}
+        for index, first in enumerate(self.hold_ids):
+            for second in self.hold_ids[index + 1 :]:
+                if self.points[first].distance_to(self.points[second]) <= limit:
+                    neighbours[first].append(second)
+                    neighbours[second].append(first)
+        return neighbours
 
     def _hand_hop_counts(self) -> dict[str, int]:
         """
         Fewest hand moves from each hold to the finish, ignoring the body.
 
-        A hand can only travel so far in one move, so the holds form a graph:
-        an edge joins two holds a hand could move between. Breadth-first
-        search backwards from the finish gives a lower bound on the number of
-        hand moves still to come from any hold — which is exactly what the A*
-        heuristic wants, and far sharper than measuring raw distance.
+        A hand can only travel so far in one move, so the holds form a graph
+        (see _build_hold_graph). Breadth-first search backwards from the
+        finish gives a lower bound on the number of hand moves still to come
+        from any hold — which is exactly what the A* heuristic wants, and far
+        sharper than measuring raw distance.
 
         Holds with no path to the finish are simply absent from the result;
         a state whose hands are both on such holds can never finish and is
@@ -228,23 +253,71 @@ class _Search:
         Returns:
             dict[str, int]: Hop count per reachable hold ID.
         """
-        limit = self.options.max_dynamic_travel * self.pb.arm_reach
-        neighbours: dict[str, list[str]] = {hold_id: [] for hold_id in self.hold_ids}
-        for index, first in enumerate(self.hold_ids):
-            for second in self.hold_ids[index + 1 :]:
-                if self.points[first].distance_to(self.points[second]) <= limit:
-                    neighbours[first].append(second)
-                    neighbours[second].append(first)
-
         hops = {self.route.finish_hold_id: 0}
         queue = [self.route.finish_hold_id]
         while queue:
             current = queue.pop(0)
-            for neighbour in neighbours[current]:
+            for neighbour in self._hold_graph[current]:
                 if neighbour not in hops:
                     hops[neighbour] = hops[current] + 1
                     queue.append(neighbour)
         return hops
+
+    def _reachable_from(self, sources: list[str]) -> set[str]:
+        """
+        Every hold a hand could chain to from a set of starting holds.
+
+        Args:
+            sources (list[str]): Hold IDs to start from.
+
+        Returns:
+            set[str]: The connected component containing them.
+        """
+        seen = set(sources)
+        queue = list(sources)
+        while queue:
+            for neighbour in self._hold_graph[queue.pop(0)]:
+                if neighbour not in seen:
+                    seen.add(neighbour)
+                    queue.append(neighbour)
+        return seen
+
+    def _chain_break_reason(self) -> str:
+        """
+        Explain why no chain of holds joins the start to the finish.
+
+        Measures the actual gap that would have to be bridged — the closest
+        approach between the holds the hands can chain to from the start and
+        the holds that chain to the finish — and reports it in centimetres
+        next to the per-move limit. Both numbers depend on the calibration
+        scale, which is the other thing that produces this failure: a
+        mis-measured line makes every gap on the wall wrong by the same
+        factor.
+
+        Returns:
+            str: The message to show the user.
+        """
+        from_start = self._reachable_from(self.route.start_hold_ids)
+        to_finish = set(self._hand_hops)
+        scale = self.route.scale_px_per_cm
+
+        gap_px = min(
+            (
+                self.points[near].distance_to(self.points[far])
+                for near in from_start
+                for far in to_finish
+            ),
+            default=0.0,
+        )
+        limit_cm = self.hand_move_limit_px / scale
+        return (
+            "the finish hold cannot be chained to from the start: no run of holds within "
+            f"one hand-move of each other connects them. The nearest gap is {gap_px / scale:.0f} cm "
+            f"and one hand-move covers at most {limit_cm:.0f} cm for this body. Either place a "
+            "hold in that gap — any hold will do, the planner uses every hold you place for "
+            "hands and feet alike — or re-check the calibration line, since the wrong scale "
+            "makes every distance on the wall wrong by the same factor."
+        )
 
     # ---------------------------------------------------------------- states
 
@@ -353,12 +426,7 @@ class _Search:
 
         if all(math.isinf(self.heuristic(state)) for state in starts):
             return PlanResult(
-                reason=(
-                    "the finish hold cannot be chained to from the start: no run of "
-                    "holds within one hand-move of each other connects them. Add "
-                    "intermediate holds between the start and the finish."
-                ),
-                start_positions=len(starts),
+                reason=self._chain_break_reason(), start_positions=len(starts)
             )
 
         goal, came_from, explored = self.astar(starts)

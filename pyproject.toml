@@ -1,29 +1,45 @@
 [project]
 name = "climb"
 version = "0.1.0"
-description = "Add your description here"
+description = "Bouldering technique coach: hold-dataset pipeline, 2D beta planner, web MVP."
 readme = "README.md"
 authors = [
     { name = "NarezIn", email = "zn2133@nyu.edu" }
 ]
 requires-python = ">=3.12"
+# The root is a virtual project: it installs every workspace member into one
+# venv, but is never built or published itself.
 dependencies = [
-    "anthropic>=0.116.0",
-    "fastapi>=0.139.0",
-    "pillow>=12.3.0",
-    "pydantic>=2.13.4",
-    "python-dotenv>=1.2.2",
-    "pyyaml>=6.0.3",
-    "ultralytics>=8.4.96",
-    "uvicorn>=0.51.0",
+    "climb-core",
+    "climb-data",
+    "climb-planner",
+    "climb-web",
 ]
 
-[build-system]
-requires = ["uv_build>=0.9.26,<0.10.0"]
-build-backend = "uv_build"
+[project.optional-dependencies]
+# Detector pre-labeling and training pull in ultralytics/torch (~2 GB).
+# Kept out of the default sync: uv sync --extra detect
+detect = ["climb-data[detect]"]
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = ["packages/*", "apps/*"]
+
+[tool.uv.sources]
+climb-core = { workspace = true }
+climb-data = { workspace = true }
+climb-planner = { workspace = true }
+climb-web = { workspace = true }
 
 [dependency-groups]
 dev = [
     "httpx>=0.28.1",
     "pytest>=9.1.1",
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["packages", "apps"]
+# importlib mode keeps same-named test modules in different packages apart.
+addopts = "--import-mode=importlib"

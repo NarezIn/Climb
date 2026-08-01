@@ -99,6 +99,9 @@
     <h2>5. Plan</h2>
     <button id="generate" style="width:100%" disabled>Generate beta</button>
     <div id="status"></div>
+
+    <h2>Technique glossary</h2>
+    <div id="glossary" style="font-size:11px;color:#999"></div>
   </div>
 
   <div id="main">
@@ -562,9 +565,21 @@ function refresh() {
   syncTransport();
 }
 
+// The glossary is served rather than hardcoded, so the page and the planner
+// can never disagree about what the labels mean.
+async function loadGlossary() {
+  try {
+    const entries = await (await fetch("/api/techniques")).json();
+    $("glossary").innerHTML = entries.map(entry =>
+      `<div style="margin-bottom:5px"><b style="color:#bbb">${entry.technique.replace("_", " ")}</b> — ` +
+      `${entry.description}</div>`).join("");
+  } catch { $("glossary").textContent = "(could not load)"; }
+}
+
 window.addEventListener("resize", () => { if (img.width) { fitCanvas(); draw(); } });
 setMode("holds");
 refresh();
+loadGlossary();
 </script>
 </body>
 </html>

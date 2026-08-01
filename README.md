@@ -54,6 +54,37 @@ uv run pytest packages/planner                  # one member
 CLIMB_RUN_TRAIN_SMOKE=1 uv run pytest packages/data/tests/test_e2e.py   # + slow training smoke (needs --extra detect)
 ```
 
+## Deployable boundaries
+
+One venv and one lockfile for development, but each deployable can be
+resolved to its own dependency set, so it can be containerized and shipped
+without dragging the rest of the monorepo along:
+
+```bash
+# the web app: fastapi/uvicorn/pillow/pydantic only — no anthropic, no torch
+uv export --package climb-web --no-dev --no-emit-workspace > requirements-web.txt
+
+# the training path: adds ultralytics/torch/opencv
+uv export --package climb-data --extra detect --no-dev --no-emit-workspace > requirements-train.txt
+
+# the data pipeline without training: anthropic + the review UI, no torch
+uv export --package climb-data --no-dev --no-emit-workspace > requirements-data.txt
+```
+
+As of this writing that is 16 third-party packages for `climb-web`, 24 for
+`climb-data`, and 5 for `climb-planner` — the planner needs nothing but
+pydantic. In a container, install the exported requirements, then the
+workspace members themselves from source:
+
+```dockerfile
+RUN uv pip install --no-deps -r requirements-web.txt
+COPY packages/core packages/planner apps/web ./
+RUN uv pip install --no-deps ./packages/core ./packages/planner ./apps/web
+```
+
+`uv sync --package climb-web --frozen` does the same job in one step when the
+whole repo is present.
+
 ---
 
 # Stage 1 — hold-detection dataset pipeline (`packages/data`)
@@ -145,10 +176,75 @@ uv run python packages/data/scripts/train.py
 
 Real results need a reviewed dataset — the scaffold just has to run.
 
+---
+
+# Stage 2 — beta planner and web MVP (`packages/planner`, `apps/web`)
+
+Upload a photo of a boulder problem, click the holds, enter your body stats,
+and watch a stick figure with your proportions climb it.
+
+```bash
+uv run python apps/web/scripts/serve.py       # open http://127.0.0.1:8100
+```
+
+In the page, in order:
+
+1. **Photo** — pick a route photo. It is normalized and stored under
+   `data/web/uploads/` by content hash.
+2. **Holds** — click the image to place each hold; click a hold to select it.
+   `1`–`6` set the type, `S` marks a start hold (one or two), `F` marks the
+   finish, `Del` removes one.
+3. **Scale** — press *Drag a line*, drag across something whose real length
+   you know (a floor-to-mark distance, a standard 40 cm mat, your own height
+   against the wall), and type that length in centimetres. This is what ties
+   your body measurements to the photo's pixels; nothing can be planned
+   without it.
+4. **Body** — height, ape index (span minus height), optionally leg length,
+   and a flexibility slider that governs how high a foot can go and how far
+   the torso can lean. Wall angle: 0 vertical, positive overhanging.
+5. **Generate** — a couple of seconds of search, then play the sequence, step
+   through it a move at a time, or click any move in the list to jump to it.
+   Each move carries its technique label and the reason that label was chosen.
+
+## How the planner works
+
+```
+BodyModel (cm)  ─┐
+                 ├─▶ two-link IK per limb (law of cosines)
+Route (px) ──────┘        │
+                          ▼
+                   torso placement: where can the body be so all four
+                   limbs reach at once? (feasible box → grid → refine)
+                          │
+                          ▼
+                   A* over "which hold is each limb on", one limb moving
+                   at a time, pruning unreachable / crossed / unbalanced
+                          │
+                          ▼
+                   technique labels per move ──▶ Beta (poses + moves)
+```
+
+**Kinematic only, by design.** The planner checks whether a body of your
+proportions can *reach* a set of holds, and applies crude plausibility rules
+(limbs not implausibly crossed, feet within your flexibility, centre of mass
+not far outside the contacts). It does not model forces, friction or grip, and
+a 2D model cannot know which way a hold faces. Elbows and knees are drawn on
+the side the [documented branch rule](packages/planner/src/climb/planner/ik.py)
+picks — in a frontal 2D view a bent knee can only splay sideways, where a real
+one would point out of the image plane. Betas are suggestions to try; the app
+says so on every screen.
+
+When no beta exists, the planner says why — an unreachable finish, no workable
+starting stance, or the search limit — and never returns an invented sequence.
+
+## Where the detector will plug in
+
+`climb.core.hold_source.HoldSource` is the single seam between "where holds
+come from" and everything downstream. Today `ManualHoldSource` returns what you
+clicked. A detector trained on the Stage 1 dataset implements the same protocol,
+and `apps/web/src/climb/web/app.py` changes by one line.
+
 ## Scope note
 
-Stage 1 produces the dataset; Stage 2 (`packages/planner`, `apps/web`) plans
-betas from hand-placed holds. The two meet at `HoldSource`: when a detector is
-eventually trained on the Stage 1 dataset, it drops in behind that interface
-without the planner changing. 3D lifting, pose capture, physics and RL control
-remain deliberately absent.
+3D lifting, depth estimation, pose capture, physics simulation, RL control and
+iOS are all deliberately absent.

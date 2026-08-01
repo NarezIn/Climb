@@ -101,6 +101,35 @@ def test_poses_are_kinematically_consistent(
             assert knee.distance_to(foot) == pytest.approx(pb.shank, abs=1e-6)
 
 
+def test_the_beta_never_hangs_at_full_stretch(
+    ladder_route: Route, climber: BodyModel
+) -> None:
+    """
+    No pose leaves a limb at its limit.
+
+    Without the strain term in the placement cost the planner is happy to
+    leave its feet at the bottom of the wall and hang at near-maximum span
+    the whole way up — every such position is reachable, and reachability is
+    all the geometry checks. This pins that behaviour down.
+    """
+    from climb.planner import to_pixels
+
+    pb = to_pixels(climber, ladder_route.scale_px_per_cm)
+    beta = plan_beta(ladder_route, climber).beta
+    assert beta is not None
+
+    for index, pose in enumerate(beta.poses):
+        anchors = {
+            "left_hand": (pose.joints.left_shoulder, pb.arm_reach),
+            "right_hand": (pose.joints.right_shoulder, pb.arm_reach),
+            "left_foot": (pose.joints.left_hip, pb.leg_reach),
+            "right_foot": (pose.joints.right_hip, pb.leg_reach),
+        }
+        for limb, (anchor, reach) in anchors.items():
+            extension = anchor.distance_to(pose.limb(limb)) / reach
+            assert extension <= 0.95, f"pose {index}: {limb} at {extension:.2f} of its reach"
+
+
 def test_the_search_is_deterministic(ladder_route: Route, climber: BodyModel) -> None:
     """The same inputs give the same beta, every time."""
     first = plan_beta(ladder_route, climber).beta

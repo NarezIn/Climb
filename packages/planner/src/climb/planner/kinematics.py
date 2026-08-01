@@ -33,10 +33,18 @@ from climb.core.body import BodyModel
 from climb.core.geometry import Point
 from climb.planner.ik import IKSolution, reach_limits, solve_limb
 
-# How extended a climber likes each limb: arms nearly straight (hanging off
-# the skeleton is cheaper than pulling), legs bent enough to push from.
+# How extended a climber likes each limb: arms fairly straight (hanging off
+# the skeleton beats pulling), legs bent enough to push from.
 ARM_TARGET_EXTENSION = 0.85
-LEG_TARGET_EXTENSION = 0.70
+LEG_TARGET_EXTENSION = 0.80
+
+# Past this fraction of maximum reach a limb is running out of room, and the
+# cost climbs steeply. Without it the planner is happy to leave its feet at
+# the bottom of the wall and hang at near-maximum span all the way up: every
+# such position is *reachable*, and reachability is all the geometry checks.
+# The strain term is what makes moving a foot up worth the extra move.
+STRAIN_THRESHOLD = 0.90
+STRAIN_WEIGHT = 6.0
 
 # Placement cost weights.
 EXTENSION_WEIGHT = 1.0
@@ -426,9 +434,10 @@ def placement_cost(
     """
     Score a candidate body position — lower is more plausible.
 
-    Three terms: how far each limb is from its comfortable extension, how far
-    the centre of mass sits from the middle of the contacts it is standing
-    on, and how hard the torso is leaning.
+    Four terms: how far each limb is from its comfortable extension, how much
+    any limb is stretched past STRAIN_THRESHOLD toward its limit, how far the
+    centre of mass sits from the middle of the contacts, and how hard the
+    torso is leaning.
 
     Args:
         frame (TorsoFrame): The positioned torso.
@@ -444,6 +453,9 @@ def placement_cost(
     for limb, extension in extensions.items():
         target = ARM_TARGET_EXTENSION if limb in HANDS else LEG_TARGET_EXTENSION
         cost += EXTENSION_WEIGHT * (extension - target) ** 2
+        if extension > STRAIN_THRESHOLD:
+            strain = (extension - STRAIN_THRESHOLD) / (1.0 - STRAIN_THRESHOLD)
+            cost += STRAIN_WEIGHT * strain * strain
 
     xs = [p.x for p in contacts.values()]
     support_center = (min(xs) + max(xs)) / 2.0

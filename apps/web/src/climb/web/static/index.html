@@ -1,0 +1,570 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Climb — beta planner</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px system-ui, sans-serif; background: #1e1e24; color: #eee;
+         display: flex; flex-direction: column; height: 100vh; }
+  #warning { background: #6b3f12; color: #ffd9a0; padding: 6px 12px; font-size: 12px; }
+  #warning b { color: #ffb347; }
+  #layout { flex: 1; display: flex; min-height: 0; }
+  #side { width: 290px; flex-shrink: 0; overflow-y: auto; background: #26262e; padding: 10px; }
+  #side h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em;
+             color: #8a8a9a; margin: 14px 0 6px; }
+  #side h2:first-child { margin-top: 0; }
+  .row { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+  .row label { flex: 1; color: #aaa; font-size: 12px; }
+  input[type=number], input[type=text], select {
+    background: #1e1e24; color: #eee; border: 1px solid #444; border-radius: 4px;
+    padding: 3px 6px; width: 80px; }
+  input[type=range] { width: 110px; }
+  button { background: #4a6cf7; border: 0; color: #fff; padding: 6px 12px; border-radius: 5px;
+           cursor: pointer; font-size: 13px; }
+  button:hover:not(:disabled) { background: #3a5ae0; }
+  button:disabled { background: #3a3a46; color: #777; cursor: default; }
+  button.secondary { background: #3d3d4a; }
+  button.secondary.active { background: #b26a00; }
+  #main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  #canvas-wrap { flex: 1; overflow: auto; position: relative; background: #16161a; }
+  canvas { display: block; }
+  #hint { font-size: 11px; color: #888; padding: 5px 12px; background: #26262e; }
+  #transport { display: flex; align-items: center; gap: 8px; padding: 6px 12px; background: #26262e; }
+  #transport input[type=range] { flex: 1; }
+  #moves { max-height: 190px; overflow-y: auto; background: #202028; }
+  .move { padding: 5px 12px; border-left: 3px solid transparent; cursor: pointer; font-size: 12px; }
+  .move:hover { background: #2a2a34; }
+  .move.active { background: #33334040; border-left-color: #4a6cf7; background: #2f2f3c; }
+  .move .tech { font-weight: 600; }
+  .move .note { color: #999; }
+  .tag { display: inline-block; padding: 0 6px; border-radius: 8px; font-size: 11px;
+         background: #3d3d4a; margin-right: 6px; }
+  #status { padding: 6px 12px; font-size: 12px; min-height: 30px; }
+  #status.error { color: #ff9d9d; }
+  #status.ok { color: #9de29d; }
+  .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; }
+</style>
+</head>
+<body>
+
+<div id="warning">
+  <b>Betas are approximate.</b> The planner checks whether your limbs can reach the holds and
+  applies rough balance rules. It does <b>not</b> simulate physics, friction or grip, and it has
+  no idea which way a hold faces — treat every sequence and technique label as a suggestion to
+  try, not a verified beta.
+</div>
+
+<div id="layout">
+  <div id="side">
+    <h2>1. Route photo</h2>
+    <input type="file" id="file" accept="image/*" style="width:100%;font-size:12px">
+
+    <h2>2. Holds</h2>
+    <div class="row">
+      <label>Type of next hold</label>
+      <select id="hold-type">
+        <option>jug</option><option>crimp</option><option>sloper</option>
+        <option>pinch</option><option>pocket</option><option>edge</option>
+      </select>
+    </div>
+    <div class="row">
+      <button class="secondary" id="mark-start">Start (S)</button>
+      <button class="secondary" id="mark-finish">Finish (F)</button>
+      <button class="secondary" id="delete">Del</button>
+    </div>
+    <div class="row" style="font-size:11px;color:#999">
+      <span><span class="swatch" style="background:#4caf50"></span>start</span>
+      <span><span class="swatch" style="background:#e94b6b"></span>finish</span>
+      <span><span class="swatch" style="background:#ff9800"></span>hold</span>
+    </div>
+
+    <h2>3. Scale</h2>
+    <div class="row">
+      <button class="secondary" id="calibrate">Drag a line</button>
+      <input type="number" id="calib-cm" value="200" min="10" step="5" title="length in cm">
+      <span style="color:#aaa;font-size:12px">cm</span>
+    </div>
+    <div class="row" style="font-size:11px;color:#999" id="scale-readout">no scale set yet</div>
+
+    <h2>4. Your body</h2>
+    <div class="row"><label>Height (cm)</label><input type="number" id="height" value="175" min="80" max="230"></div>
+    <div class="row"><label>Ape index (cm)</label><input type="number" id="ape" value="0" min="-30" max="30"></div>
+    <div class="row"><label>Leg length (cm)</label><input type="number" id="leg" placeholder="auto" min="30" max="140"></div>
+    <div class="row"><label>Flexibility <span id="flex-val">0.5</span></label>
+      <input type="range" id="flex" min="0" max="1" step="0.05" value="0.5"></div>
+    <div class="row"><label>Wall angle <span id="angle-val">0&deg;</span></label>
+      <input type="range" id="angle" min="-30" max="70" step="5" value="0"></div>
+
+    <h2>5. Plan</h2>
+    <button id="generate" style="width:100%" disabled>Generate beta</button>
+    <div id="status"></div>
+  </div>
+
+  <div id="main">
+    <div id="hint">
+      Click the photo to place a hold &middot; click a hold to select it &middot;
+      <b>1-6</b> set type &middot; <b>S</b> start &middot; <b>F</b> finish &middot; <b>Del</b> remove
+    </div>
+    <div id="canvas-wrap"><canvas id="canvas"></canvas></div>
+    <div id="transport">
+      <button id="prev" disabled>&#9664;</button>
+      <button id="play" disabled>Play</button>
+      <button id="next" disabled>&#9654;</button>
+      <input type="range" id="scrub" min="0" max="0" value="0" disabled>
+      <span id="move-counter" style="font-size:12px;color:#aaa;min-width:74px"></span>
+    </div>
+    <div id="moves"></div>
+  </div>
+</div>
+
+<script>
+"use strict";
+// ---------------------------------------------------------------- state
+// Hold positions are always in IMAGE pixels; the canvas draws at `view`
+// scale and converts on the way in and out. y grows downward everywhere,
+// matching the planner.
+const TYPES = ["jug", "crimp", "sloper", "pinch", "pocket", "edge"];
+const HOLD_RADIUS = 9;          // screen px
+const MS_PER_MOVE = 1100;       // animation speed
+
+let routeId = null, img = new Image(), imgW = 0, imgH = 0, view = 1;
+let holds = [], selected = -1, startIds = [], finishId = null;
+let mode = "holds";             // "holds" | "calibrate"
+let calib = null;               // {ax, ay, bx, by} in image px
+let pxPerCm = null;
+let dragLine = null;
+
+let beta = null, moves = [], moveIndex = 0, progress = 0, playing = false, lastFrame = 0;
+
+const canvas = document.getElementById("canvas"), ctx = canvas.getContext("2d");
+const $ = (id) => document.getElementById(id);
+
+// ---------------------------------------------------------------- upload
+$("file").addEventListener("change", async (event) => {
+  const file = event.target.files[0];
+  if (!file) return;
+  const form = new FormData();
+  form.append("photo", file);
+  setStatus("uploading…");
+  const res = await fetch("/api/routes", { method: "POST", body: form });
+  if (!res.ok) { setStatus(await errorText(res), true); return; }
+  const info = await res.json();
+  routeId = info.route_id; imgW = info.width; imgH = info.height;
+  holds = []; startIds = []; finishId = null; selected = -1;
+  calib = null; pxPerCm = null; clearBeta();
+  img = new Image();
+  img.onload = () => { fitCanvas(); draw(); };
+  img.src = `/api/routes/${routeId}/image`;
+  setStatus(`loaded ${imgW}×${imgH}px — now click your holds`, false, true);
+  refresh();
+});
+
+function fitCanvas() {
+  const wrap = $("canvas-wrap");
+  view = Math.min(wrap.clientWidth / imgW, wrap.clientHeight / imgH, 1);
+  canvas.width = Math.round(imgW * view);
+  canvas.height = Math.round(imgH * view);
+}
+
+// ---------------------------------------------------------------- holds
+function newHoldId() {
+  return "h_" + Array.from(crypto.getRandomValues(new Uint8Array(4)))
+    .map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
+function holdAt(sx, sy) {
+  for (let i = holds.length - 1; i >= 0; i--) {
+    const dx = holds[i].x * view - sx, dy = holds[i].y * view - sy;
+    if (Math.hypot(dx, dy) <= HOLD_RADIUS + 4) return i;
+  }
+  return -1;
+}
+
+canvas.addEventListener("mousedown", (event) => {
+  if (!routeId) return;
+  const rect = canvas.getBoundingClientRect();
+  const sx = event.clientX - rect.left, sy = event.clientY - rect.top;
+
+  if (mode === "calibrate") {
+    dragLine = { ax: sx / view, ay: sy / view, bx: sx / view, by: sy / view };
+    return;
+  }
+  const hit = holdAt(sx, sy);
+  if (hit >= 0) { selected = hit; }
+  else {
+    holds.push({
+      hold_id: newHoldId(), x: sx / view, y: sy / view,
+      hold_type: $("hold-type").value, on_route: true,
+    });
+    selected = holds.length - 1;
+    clearBeta();
+  }
+  draw(); refresh();
+});
+
+canvas.addEventListener("mousemove", (event) => {
+  if (!dragLine) return;
+  const rect = canvas.getBoundingClientRect();
+  dragLine.bx = (event.clientX - rect.left) / view;
+  dragLine.by = (event.clientY - rect.top) / view;
+  draw();
+});
+
+window.addEventListener("mouseup", () => {
+  if (!dragLine) return;
+  const length = Math.hypot(dragLine.bx - dragLine.ax, dragLine.by - dragLine.ay);
+  if (length > 8) { calib = dragLine; recomputeScale(); }
+  dragLine = null;
+  setMode("holds");
+  draw(); refresh();
+});
+
+window.addEventListener("keydown", (event) => {
+  if (["INPUT", "SELECT", "TEXTAREA"].includes(event.target.tagName)) return;
+  if (event.key >= "1" && event.key <= "6" && selected >= 0) {
+    holds[selected].hold_type = TYPES[+event.key - 1]; clearBeta();
+  } else if (event.key === "s" || event.key === "S") { toggleStart(); }
+  else if (event.key === "f" || event.key === "F") { toggleFinish(); }
+  else if (event.key === "Delete" || event.key === "Backspace") { deleteSelected(); }
+  else if (event.key === " ") { event.preventDefault(); togglePlay(); }
+  else return;
+  draw(); refresh();
+});
+
+function toggleStart() {
+  if (selected < 0) return;
+  const id = holds[selected].hold_id;
+  if (startIds.includes(id)) startIds = startIds.filter(h => h !== id);
+  else { startIds.push(id); if (startIds.length > 2) startIds.shift(); }
+  clearBeta();
+}
+
+function toggleFinish() {
+  if (selected < 0) return;
+  const id = holds[selected].hold_id;
+  finishId = finishId === id ? null : id;
+  clearBeta();
+}
+
+function deleteSelected() {
+  if (selected < 0) return;
+  const id = holds[selected].hold_id;
+  holds.splice(selected, 1);
+  startIds = startIds.filter(h => h !== id);
+  if (finishId === id) finishId = null;
+  selected = -1;
+  clearBeta();
+}
+
+$("mark-start").onclick = () => { toggleStart(); draw(); refresh(); };
+$("mark-finish").onclick = () => { toggleFinish(); draw(); refresh(); };
+$("delete").onclick = () => { deleteSelected(); draw(); refresh(); };
+
+// ---------------------------------------------------------------- scale
+function setMode(next) {
+  mode = next;
+  $("calibrate").classList.toggle("active", next === "calibrate");
+  canvas.style.cursor = next === "calibrate" ? "crosshair" : "pointer";
+}
+
+$("calibrate").onclick = () => setMode(mode === "calibrate" ? "holds" : "calibrate");
+$("calib-cm").addEventListener("change", () => { recomputeScale(); refresh(); draw(); });
+
+function recomputeScale() {
+  if (!calib) { pxPerCm = null; return; }
+  const cm = parseFloat($("calib-cm").value);
+  const px = Math.hypot(calib.bx - calib.ax, calib.by - calib.ay);
+  pxPerCm = (cm > 0 && px > 0) ? px / cm : null;
+  clearBeta();
+}
+
+// ---------------------------------------------------------------- planning
+$("flex").addEventListener("input", () => $("flex-val").textContent = $("flex").value);
+$("angle").addEventListener("input", () => $("angle-val").textContent = $("angle").value + "°");
+for (const id of ["height", "ape", "leg", "flex", "angle"]) {
+  $(id).addEventListener("change", () => { clearBeta(); refresh(); draw(); });
+}
+
+$("generate").onclick = async () => {
+  setStatus("planning… (a couple of seconds)");
+  $("generate").disabled = true;
+  const legValue = parseFloat($("leg").value);
+  const payload = {
+    route_id: routeId,
+    holds: holds,
+    start_hold_ids: startIds,
+    finish_hold_id: finishId,
+    wall_angle_deg: parseFloat($("angle").value),
+    scale_px_per_cm: pxPerCm,
+    body: {
+      height_cm: parseFloat($("height").value),
+      ape_index_cm: parseFloat($("ape").value) || 0,
+      leg_length_cm: Number.isFinite(legValue) ? legValue : null,
+      flexibility: parseFloat($("flex").value),
+    },
+  };
+  let res;
+  try {
+    res = await fetch("/api/plan", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  } catch (err) {
+    setStatus("could not reach the server: " + err, true); refresh(); return;
+  }
+  if (!res.ok) { setStatus(await errorText(res), true); refresh(); return; }
+
+  const data = await res.json();
+  if (!data.found) {
+    clearBeta();
+    setStatus(data.reason, true);
+  } else {
+    beta = data.beta; moves = data.moves; moveIndex = 0; progress = 0;
+    setStatus(`${moves.length} moves · ${data.states_explored} positions explored · ${data.reach_note}`,
+              false, true);
+    renderMoves();
+  }
+  refresh(); draw();
+};
+
+function clearBeta() {
+  beta = null; moves = []; moveIndex = 0; progress = 0; playing = false;
+  renderMoves();
+}
+
+// ---------------------------------------------------------------- playback
+function togglePlay() {
+  if (!beta || moves.length === 0) return;
+  playing = !playing;
+  $("play").textContent = playing ? "Pause" : "Play";
+  if (playing) {
+    if (moveIndex >= moves.length) { moveIndex = 0; progress = 0; }
+    lastFrame = performance.now();
+    requestAnimationFrame(tick);
+  }
+}
+
+function tick(now) {
+  if (!playing) return;
+  const delta = now - lastFrame; lastFrame = now;
+  progress += delta / MS_PER_MOVE;
+  while (progress >= 1) {
+    progress -= 1;
+    moveIndex += 1;
+    if (moveIndex >= moves.length) {
+      moveIndex = moves.length; progress = 0; playing = false;
+      $("play").textContent = "Play";
+      break;
+    }
+  }
+  syncTransport(); draw();
+  if (playing) requestAnimationFrame(tick);
+}
+
+$("play").onclick = togglePlay;
+$("prev").onclick = () => { playing = false; $("play").textContent = "Play";
+                            moveIndex = Math.max(0, moveIndex - 1); progress = 0;
+                            syncTransport(); draw(); };
+$("next").onclick = () => { playing = false; $("play").textContent = "Play";
+                            moveIndex = Math.min(moves.length, moveIndex + 1); progress = 0;
+                            syncTransport(); draw(); };
+$("scrub").addEventListener("input", () => {
+  playing = false; $("play").textContent = "Play";
+  moveIndex = parseInt($("scrub").value, 10); progress = 0;
+  syncTransport(); draw();
+});
+
+function syncTransport() {
+  $("scrub").value = String(moveIndex);
+  $("move-counter").textContent = moves.length
+    ? (moveIndex === 0 ? "start" : `move ${moveIndex}/${moves.length}`) : "";
+  for (const [i, el] of [...document.querySelectorAll(".move")].entries()) {
+    el.classList.toggle("active", i === moveIndex - 1);
+  }
+}
+
+function renderMoves() {
+  const list = $("moves");
+  list.innerHTML = "";
+  moves.forEach((move, i) => {
+    const div = document.createElement("div");
+    div.className = "move";
+    div.innerHTML =
+      `<span class="tag">${move.index}</span>` +
+      `<span class="tech">${move.technique.replace("_", " ")}</span> — ` +
+      `${move.limb.replace("_", " ")} ${move.from_hold_id.slice(0, 6)}→${move.to_hold_id.slice(0, 6)}` +
+      `<br><span class="note">${move.note}</span>` +
+      `<br><span class="note" style="color:#7a7a8a">${move.description}</span>`;
+    div.onclick = () => {
+      playing = false; $("play").textContent = "Play";
+      moveIndex = i + 1; progress = 0; syncTransport(); draw();
+    };
+    list.appendChild(div);
+  });
+  syncTransport();
+}
+
+// ---------------------------------------------------------------- drawing
+function draw() {
+  if (!routeId || !img.width) { ctx.clearRect(0, 0, canvas.width, canvas.height); return; }
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  drawCalibration();
+  drawHolds();
+  if (beta) drawFigure(currentPose());
+}
+
+function drawCalibration() {
+  const line = dragLine || calib;
+  if (!line) return;
+  ctx.strokeStyle = "#4ad1e9"; ctx.lineWidth = 2; ctx.setLineDash([6, 4]);
+  ctx.beginPath();
+  ctx.moveTo(line.ax * view, line.ay * view);
+  ctx.lineTo(line.bx * view, line.by * view);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = "#4ad1e9"; ctx.font = "12px sans-serif";
+  ctx.fillText(`${$("calib-cm").value} cm`,
+               (line.ax + line.bx) / 2 * view + 6, (line.ay + line.by) / 2 * view - 6);
+}
+
+function drawHolds() {
+  holds.forEach((hold, i) => {
+    const x = hold.x * view, y = hold.y * view;
+    const isStart = startIds.includes(hold.hold_id), isFinish = finishId === hold.hold_id;
+    ctx.beginPath();
+    ctx.arc(x, y, HOLD_RADIUS, 0, Math.PI * 2);
+    ctx.fillStyle = isFinish ? "#e94b6b66" : isStart ? "#4caf5066" : "#ff980044";
+    ctx.fill();
+    ctx.lineWidth = i === selected ? 3 : 2;
+    ctx.strokeStyle = isFinish ? "#e94b6b" : isStart ? "#4caf50" : "#ff9800";
+    ctx.stroke();
+    if (i === selected) {
+      ctx.strokeStyle = "#fff"; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.arc(x, y, HOLD_RADIUS + 4, 0, Math.PI * 2); ctx.stroke();
+    }
+    ctx.fillStyle = "#fff"; ctx.font = "10px sans-serif";
+    ctx.fillText(hold.hold_type[0].toUpperCase(), x - 3, y + 3);
+  });
+}
+
+// Linear interpolation between the pose before the current move and the one
+// after it. Segment lengths are only exactly right at the endpoints — the
+// in-between frames are a readable approximation of the movement, not a
+// kinematic solution.
+function lerp(a, b, t) { return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }; }
+
+function currentPose() {
+  const poses = beta.poses;
+  if (moveIndex <= 0) return poses[0];
+  if (moveIndex >= poses.length) return poses[poses.length - 1];
+  const from = poses[moveIndex - 1], to = poses[moveIndex];
+  if (progress <= 0) return from;
+  const t = Math.min(progress, 1);
+  const out = { joints: {} };
+  for (const key of ["left_hand", "right_hand", "left_foot", "right_foot", "torso_center"]) {
+    out[key] = lerp(from[key], to[key], t);
+  }
+  for (const key of Object.keys(from.joints)) {
+    out.joints[key] = lerp(from.joints[key], to.joints[key], t);
+  }
+  return out;
+}
+
+function movingLimb() {
+  if (!moves.length || moveIndex <= 0 || moveIndex > moves.length) return null;
+  return (progress > 0 && progress < 1) ? moves[moveIndex - 1].limb : null;
+}
+
+function drawFigure(pose) {
+  const p = (pt) => [pt.x * view, pt.y * view];
+  const j = pose.joints;
+  const active = movingLimb();
+
+  const limbs = [
+    ["left_hand", [j.left_shoulder, j.left_elbow, pose.left_hand]],
+    ["right_hand", [j.right_shoulder, j.right_elbow, pose.right_hand]],
+    ["left_foot", [j.left_hip, j.left_knee, pose.left_foot]],
+    ["right_foot", [j.right_hip, j.right_knee, pose.right_foot]],
+  ];
+
+  ctx.lineCap = "round"; ctx.lineJoin = "round";
+
+  // Torso: shoulder line, hip line, spine.
+  ctx.strokeStyle = "#22e3c8"; ctx.lineWidth = 5;
+  strokePath([j.left_shoulder, j.right_shoulder]);
+  strokePath([j.left_hip, j.right_hip]);
+  strokePath([midpoint(j.left_shoulder, j.right_shoulder), midpoint(j.left_hip, j.right_hip)]);
+
+  // Limbs, with the one in motion highlighted.
+  for (const [limb, chain] of limbs) {
+    ctx.strokeStyle = limb === active ? "#ffd166" : "#22e3c8";
+    ctx.lineWidth = limb === active ? 6 : 4;
+    strokePath(chain);
+    const [ex, ey] = p(chain[2]);
+    ctx.beginPath(); ctx.arc(ex, ey, 5, 0, Math.PI * 2);
+    ctx.fillStyle = limb === active ? "#ffd166" : "#22e3c8"; ctx.fill();
+  }
+
+  // Head.
+  const [hx, hy] = p(j.head);
+  const headRadius = Math.max(6, distance(j.head, midpoint(j.left_shoulder, j.right_shoulder)) * view * 0.62);
+  ctx.beginPath(); ctx.arc(hx, hy, headRadius, 0, Math.PI * 2);
+  ctx.strokeStyle = "#22e3c8"; ctx.lineWidth = 4; ctx.stroke();
+
+  function strokePath(points) {
+    ctx.beginPath();
+    points.forEach((point, i) => {
+      const [x, y] = p(point);
+      i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+  }
+}
+
+function midpoint(a, b) { return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; }
+function distance(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
+
+// ---------------------------------------------------------------- chrome
+function setStatus(text, isError = false, isOk = false) {
+  const el = $("status");
+  el.textContent = text;
+  el.className = isError ? "error" : isOk ? "ok" : "";
+}
+
+async function errorText(res) {
+  try {
+    const body = await res.json();
+    return typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail);
+  } catch { return `request failed (${res.status})`; }
+}
+
+function refresh() {
+  const ready = Boolean(routeId) && startIds.length >= 1 && finishId && pxPerCm &&
+                holds.length >= 2;
+  $("generate").disabled = !ready;
+  $("scale-readout").textContent = pxPerCm
+    ? `${pxPerCm.toFixed(2)} px/cm — you would be ${(parseFloat($("height").value) * pxPerCm).toFixed(0)} px tall here`
+    : "no scale set yet — drag a line of known length";
+
+  const missing = [];
+  if (!routeId) missing.push("a photo");
+  if (holds.length < 2) missing.push("at least two holds");
+  if (!startIds.length) missing.push("a start hold (S)");
+  if (!finishId) missing.push("a finish hold (F)");
+  if (!pxPerCm) missing.push("a scale line");
+  if (missing.length && routeId) setStatus("still need: " + missing.join(", "));
+
+  const hasBeta = Boolean(beta) && moves.length > 0;
+  for (const id of ["play", "prev", "next", "scrub"]) $(id).disabled = !hasBeta;
+  $("scrub").max = String(moves.length);
+  syncTransport();
+}
+
+window.addEventListener("resize", () => { if (img.width) { fitCanvas(); draw(); } });
+setMode("holds");
+refresh();
+</script>
+</body>
+</html>

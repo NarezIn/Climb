@@ -15,11 +15,32 @@ from pydantic import BaseModel, Field, model_validator
 
 from climb.core.geometry import Point
 
-# The Stage 1 vocabulary, minus "unknown": by the time a hold reaches the
-# planner a human has said what it is (the web UI defaults new holds to "jug").
-HoldType = Literal["jug", "crimp", "sloper", "pinch", "pocket", "edge"]
+# The Stage 1 vocabulary, minus "unknown" (by the time a hold reaches the
+# planner a human has said what it is), plus "foothold".
+#
+# "foothold" is the odd one out: the others describe a hold's SHAPE, this one
+# describes its ROLE. It exists because most holds can be used either way —
+# you can stand on a jug — but a chip too small to grab can only be stood on,
+# and without a way to say so the planner will happily have the climber hang
+# off a foot chip. Mark those "foothold" and only feet will go there.
+HoldType = Literal["jug", "crimp", "sloper", "pinch", "pocket", "edge", "foothold"]
 
-HOLD_TYPES: tuple[HoldType, ...] = ("jug", "crimp", "sloper", "pinch", "pocket", "edge")
+HOLD_TYPES: tuple[HoldType, ...] = (
+    "jug",
+    "crimp",
+    "sloper",
+    "pinch",
+    "pocket",
+    "edge",
+    "foothold",
+)
+
+# Types a hand may not use. Everything else is fair game for any limb.
+FOOT_ONLY_TYPES: tuple[HoldType, ...] = ("foothold",)
+
+HAND_TYPES: tuple[HoldType, ...] = tuple(
+    hold_type for hold_type in HOLD_TYPES if hold_type not in FOOT_ONLY_TYPES
+)
 
 
 class Hold(BaseModel):
@@ -54,6 +75,18 @@ class Hold(BaseModel):
             Point: (x, y) in image pixels.
         """
         return Point(self.x, self.y)
+
+    @property
+    def usable_by_hands(self) -> bool:
+        """
+        Whether a hand may be placed on this hold.
+
+        Feet may use every hold; hands may not use foot-only ones.
+
+        Returns:
+            bool: False for foot-only hold types, True otherwise.
+        """
+        return self.hold_type not in FOOT_ONLY_TYPES
 
 
 class Route(BaseModel):
@@ -122,6 +155,18 @@ class Route(BaseModel):
             raise ValueError(
                 f"finish hold {self.finish_hold_id!r} is not one of this route's holds"
             )
+
+        # The hands start on the start holds and finish matched on the finish
+        # hold, so neither can be a hold the hands are not allowed to use.
+        for role, hold_id in [
+            *(("start", hold_id) for hold_id in self.start_hold_ids),
+            ("finish", self.finish_hold_id),
+        ]:
+            if not self.hold(hold_id).usable_by_hands:
+                raise ValueError(
+                    f"{role} hold {hold_id!r} is marked foot-only — the hands have to use "
+                    "it, so give it a hand hold type"
+                )
         return self
 
     def hold(self, hold_id: str) -> Hold:
@@ -155,6 +200,16 @@ class Route(BaseModel):
         """
         required = set(self.start_hold_ids) | {self.finish_hold_id}
         return [h for h in self.holds if h.on_route or h.hold_id in required]
+
+    @property
+    def hand_holds(self) -> list[Hold]:
+        """
+        The usable holds a hand is allowed to go on.
+
+        Returns:
+            list[Hold]: Usable holds minus the foot-only ones.
+        """
+        return [hold for hold in self.usable_holds if hold.usable_by_hands]
 
     @property
     def finish_hold(self) -> Hold:

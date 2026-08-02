@@ -10,6 +10,7 @@ returns no beta and says why.
 from __future__ import annotations
 
 import pytest
+from pydantic import ValidationError
 
 from climb.core import LIMBS, BodyModel, Hold, Route
 from climb.planner import plan_beta
@@ -45,6 +46,123 @@ def test_the_beta_starts_on_the_start_holds_and_ends_on_the_finish(
         last.hold_ids["left_hand"],
         last.hold_ids["right_hand"],
     )
+
+
+def test_the_beta_finishes_with_both_hands_matched(
+    ladder_route: Route, climber: BodyModel
+) -> None:
+    """A boulder is topped out by controlling the finish hold with both hands."""
+    beta = plan_beta(ladder_route, climber).beta
+    assert beta is not None
+
+    last = beta.poses[-1]
+    assert last.hold_ids["left_hand"] == ladder_route.finish_hold_id
+    assert last.hold_ids["right_hand"] == ladder_route.finish_hold_id
+    # ...and no earlier pose already satisfied that, or the search overran.
+    for pose in beta.poses[:-1]:
+        assert not (
+            pose.hold_ids["left_hand"] == pose.hold_ids["right_hand"] == ladder_route.finish_hold_id
+        )
+
+
+def test_one_handed_finish_can_be_opted_into(
+    ladder_route: Route, climber: BodyModel
+) -> None:
+    """The looser goal stops as soon as either hand touches the finish."""
+    result = plan_beta(ladder_route, climber, SearchOptions(match_finish=False))
+    assert result.found, result.reason
+
+    last = result.beta.poses[-1]
+    assert ladder_route.finish_hold_id in (
+        last.hold_ids["left_hand"],
+        last.hold_ids["right_hand"],
+    )
+    # Reaching with one hand is strictly less work than matching.
+    matched = plan_beta(ladder_route, climber).beta
+    assert matched is not None
+    assert len(result.beta.moves) < len(matched.moves)
+
+
+def test_hands_never_use_foot_only_holds(make_ladder, scale) -> None:
+    """
+    Holds marked "foothold" are for feet only.
+
+    A chip too small to grab is still somewhere to stand, and without this
+    the planner will happily hang the climber off one.
+    """
+    holds = make_ladder(rungs=6, spacing_cm=45.0)
+    # Mark the whole left column foot-only; the right column stays grabbable.
+    for hold in holds:
+        if hold.hold_id.startswith("l"):
+            hold.hold_type = "foothold"
+    route = Route(
+        route_id="feet",
+        image_ref="feet.jpg",
+        image_width=1200,
+        image_height=1800,
+        holds=holds,
+        scale_px_per_cm=scale,
+        start_hold_ids=["r2"],
+        finish_hold_id="r5",
+    )
+
+    beta = plan_beta(route, BodyModel(height_cm=175.0)).beta
+    assert beta is not None, "the right column alone should still be climbable"
+
+    foot_only = {hold.hold_id for hold in holds if hold.hold_type == "foothold"}
+    for index, pose in enumerate(beta.poses):
+        for hand in ("left_hand", "right_hand"):
+            assert pose.hold_ids[hand] not in foot_only, f"pose {index}: {hand} on a foothold"
+    # The feet, on the other hand, are free to use them.
+    assert any(
+        pose.hold_ids[foot] in foot_only
+        for pose in beta.poses
+        for foot in ("left_foot", "right_foot")
+    )
+
+
+def test_foot_only_start_or_finish_is_rejected(make_ladder, scale) -> None:
+    """The hands have to use the start and finish, so those cannot be foot-only."""
+    holds = make_ladder(rungs=4)
+    for hold in holds:
+        if hold.hold_id == "r3":
+            hold.hold_type = "foothold"
+
+    with pytest.raises(ValidationError, match="finish hold 'r3' is marked foot-only"):
+        Route(
+            route_id="bad",
+            image_ref="bad.jpg",
+            image_width=1200,
+            image_height=1800,
+            holds=holds,
+            scale_px_per_cm=scale,
+            start_hold_ids=["l1", "r1"],
+            finish_hold_id="r3",
+        )
+
+
+def test_a_route_whose_hand_holds_are_all_foot_only_says_so(make_ladder, scale) -> None:
+    """Marking the chain foot-only breaks it, and the message explains that."""
+    holds = make_ladder(rungs=5, spacing_cm=45.0)
+    # Everything between the start and the finish becomes foot-only.
+    for hold in holds:
+        if hold.hold_id[1:] in {"2", "3"}:
+            hold.hold_type = "foothold"
+    route = Route(
+        route_id="blocked",
+        image_ref="blocked.jpg",
+        image_width=1200,
+        image_height=1800,
+        holds=holds,
+        scale_px_per_cm=scale,
+        start_hold_ids=["l1", "r1"],
+        finish_hold_id="r4",
+    )
+
+    result = plan_beta(route, BodyModel(height_cm=150.0, ape_index_cm=-10.0))
+
+    assert not result.found
+    assert "marked foot-only" in result.reason
 
 
 def test_every_move_shifts_exactly_one_limb(
@@ -210,7 +328,6 @@ def test_the_chain_failure_names_both_of_its_causes(make_ladder, scale) -> None:
 
     assert "cannot be chained to" in reason
     assert "cm and one hand-move covers at most" in reason
-    assert "hands and feet alike" in reason
     assert "calibration line" in reason
 
 

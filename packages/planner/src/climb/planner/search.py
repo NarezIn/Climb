@@ -33,7 +33,7 @@ import heapq
 import math
 from dataclasses import dataclass, field
 
-from climb.core.beta import LIMBS, Beta, Limb, Move, Pose
+from climb.core.beta import HANDS, LIMBS, Beta, Limb, Move, Pose
 from climb.core.body import BodyModel
 from climb.core.geometry import Point
 from climb.core.route import Route
@@ -83,6 +83,9 @@ class SearchOptions:
             that reaches the top — measurably more dynos and less plausible
             betas — so it is a speed dial to reach for only when a route is
             too big to search, not a default.
+        match_finish (bool): Whether topping out requires BOTH hands on the
+            finish hold. True matches how a boulder problem is actually
+            finished in a gym; False stops as soon as either hand touches it.
         dynamic_penalty (float): Extra cost for a move that has to be jumped.
         max_static_travel (float): How far a limb may travel and still be
             moved in contact, as a fraction of its reach. The other three
@@ -100,6 +103,7 @@ class SearchOptions:
     reach_weight: float = 0.6
     posture_weight: float = 0.4
     heuristic_weight: float = 1.0
+    match_finish: bool = True
     dynamic_penalty: float = 1.5
     max_static_travel: float = 1.0
     max_dynamic_travel: float = 1.6
@@ -205,7 +209,9 @@ class _Search:
         self.pb = to_pixels(body, route.scale_px_per_cm)
         usable = route.usable_holds
         self.points: dict[str, Point] = {hold.hold_id: hold.point for hold in usable}
+        # Feet may use every usable hold; hands may not use foot-only ones.
         self.hold_ids: list[str] = [hold.hold_id for hold in usable]
+        self.hand_hold_ids: list[str] = [hold.hold_id for hold in route.hand_holds]
         self._is_plausible = make_plausibility_check(route.wall_angle_deg)
         self._placements: dict[State, Placement | None] = {}
         self._partials: dict[tuple[str, ...], bool] = {}
@@ -220,17 +226,17 @@ class _Search:
         """
         Join every pair of holds a hand could move between in one go.
 
-        Note there is no such thing as a "foothold" here: the planner uses
-        every hold placed on the route for every limb, so this graph covers
-        all of them.
+        This is a HAND graph — it covers the holds a hand may use, skipping
+        foot-only ones, because it exists to bound how many hand moves are
+        left before the finish.
 
         Returns:
             dict[str, list[str]]: Neighbouring hold IDs per hold ID.
         """
         limit = self.hand_move_limit_px
-        neighbours: dict[str, list[str]] = {hold_id: [] for hold_id in self.hold_ids}
-        for index, first in enumerate(self.hold_ids):
-            for second in self.hold_ids[index + 1 :]:
+        neighbours: dict[str, list[str]] = {hold_id: [] for hold_id in self.hand_hold_ids}
+        for index, first in enumerate(self.hand_hold_ids):
+            for second in self.hand_hold_ids[index + 1 :]:
                 if self.points[first].distance_to(self.points[second]) <= limit:
                     neighbours[first].append(second)
                     neighbours[second].append(first)
@@ -310,13 +316,19 @@ class _Search:
             default=0.0,
         )
         limit_cm = self.hand_move_limit_px / scale
+        foot_only = len(self.hold_ids) - len(self.hand_hold_ids)
+        foot_note = (
+            f" Note {foot_only} of your holds are marked foot-only, so they do not count "
+            "toward this chain — a hand cannot use them."
+            if foot_only
+            else ""
+        )
         return (
-            "the finish hold cannot be chained to from the start: no run of holds within "
+            "the finish hold cannot be chained to from the start: no run of hand holds within "
             f"one hand-move of each other connects them. The nearest gap is {gap_px / scale:.0f} cm "
             f"and one hand-move covers at most {limit_cm:.0f} cm for this body. Either place a "
-            "hold in that gap — any hold will do, the planner uses every hold you place for "
-            "hands and feet alike — or re-check the calibration line, since the wrong scale "
-            "makes every distance on the wall wrong by the same factor."
+            "hold in that gap, or re-check the calibration line — a wrong scale makes every "
+            f"distance on the wall wrong by the same factor.{foot_note}"
         )
 
     # ---------------------------------------------------------------- states
@@ -382,11 +394,12 @@ class _Search:
 
     def is_goal(self, state: State) -> bool:
         """
-        Whether a hand is on the finish hold.
+        Whether the route is topped out.
 
-        Topping out for real means controlling the hold with both hands; this
-        planner stops at "a hand is on it", which is the standard definition
-        of reaching the finish in a beta description.
+        A boulder problem is finished when the finish hold is CONTROLLED, and
+        in a gym that means both hands matched on it — touching it with one
+        hand is not a send. So by default both hands have to be on it; set
+        SearchOptions.match_finish false for the looser "a hand reached it".
 
         Args:
             state (State): The state to test.
@@ -395,7 +408,10 @@ class _Search:
             bool: True if this state finishes the route.
         """
         # State positions 0 and 1 are the hands, per the State alias above.
-        return self.route.finish_hold_id in (state[0], state[1])
+        finish = self.route.finish_hold_id
+        if self.options.match_finish:
+            return state[0] == finish and state[1] == finish
+        return finish in (state[0], state[1])
 
     # ---------------------------------------------------------------- search
 
@@ -490,22 +506,24 @@ class _Search:
         """
         Optimistic estimate of the cost still to pay from a state.
 
-        The fewest hand moves either hand still needs to reach the finish
-        hold (see _hand_hop_counts), each costing at least ``move_cost`` —
-        an admissible bound, scaled by ``heuristic_weight`` to trade some of
-        that optimality for speed.
+        The fewest hand moves still needed (see _hand_hop_counts), each
+        costing at least ``move_cost``.
+
+        When the finish has to be matched, BOTH hands have to get there, and
+        no single move advances both — so the two hop counts add, which is
+        still admissible and much sharper than either alone. When it does
+        not, only the nearer hand matters.
 
         Args:
             state (State): The state to estimate from.
 
         Returns:
             float: The estimated remaining cost; 0 at the goal, and infinity
-            for a state from which neither hand can ever reach the finish.
+            for a state from which the finish can never be reached.
         """
-        hops = min(
-            self._hand_hops.get(state[0], _UNREACHABLE),
-            self._hand_hops.get(state[1], _UNREACHABLE),
-        )
+        left = self._hand_hops.get(state[0], _UNREACHABLE)
+        right = self._hand_hops.get(state[1], _UNREACHABLE)
+        hops = left + right if self.options.match_finish else min(left, right)
         if hops >= _UNREACHABLE:
             return math.inf
         return self.options.heuristic_weight * self.options.move_cost * hops
@@ -613,8 +631,10 @@ class _Search:
             current_hold = state[index]
             current_point = self.points[current_hold]
             reach = self.pb.reach(limb)
+            # Feet can go anywhere; hands skip the foot-only holds.
+            candidates = self.hand_hold_ids if limb in HANDS else self.hold_ids
 
-            for hold_id in self.hold_ids:
+            for hold_id in candidates:
                 if hold_id == current_hold:
                     continue
                 target = self.points[hold_id]

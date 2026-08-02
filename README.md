@@ -192,8 +192,15 @@ In the page, in order:
 1. **Photo** — pick a route photo. It is normalized and stored under
    `data/web/uploads/` by content hash.
 2. **Holds** — click the image to place each hold; click a hold to select it.
-   `1`–`6` set the type, `S` marks a start hold (one or two), `F` marks the
+   `1`–`7` set the type, `S` marks a start hold (one or two), `F` marks the
    finish, `Del` removes one.
+
+   Type `7` is **foothold**, and it is the one type that changes what the
+   planner may do: feet can use it, hands cannot. Every other type can be
+   both, because most holds can be — you can stand on a jug. Mark the chips
+   too small to grab as footholds, or the planner will cheerfully hang the
+   climber off one. Start and finish holds cannot be foot-only, since the
+   hands have to use them.
 3. **Scale** — press *Drag a line*, drag across something whose real length
    you know (a floor-to-mark distance, a standard 40 cm mat, your own height
    against the wall), and type that length in centimetres. This is what ties
@@ -205,6 +212,8 @@ In the page, in order:
 5. **Generate** — a couple of seconds of search, then play the sequence, step
    through it a move at a time, or click any move in the list to jump to it.
    Each move carries its technique label and the reason that label was chosen.
+   The beta ends the way a boulder problem actually ends: both hands matched
+   on the finish hold, not one hand touching it.
 
 ## How the planner works
 
@@ -236,6 +245,16 @@ says so on every screen.
 
 When no beta exists, the planner says why — an unreachable finish, no workable
 starting stance, or the search limit — and never returns an invented sequence.
+
+### Smearing
+
+The planner cannot decide to smear. A foot only ever goes on a hold, and
+smearing is a friction judgement, which needs the physics this model does not
+have. The workaround is manual and deliberate: place a **foothold** on the
+blank wall where you know you can smear. That is you telling the planner "a
+foot can go here", which is exactly the information it is missing. It will
+then plan through that point like any other foothold — but whether the smear
+actually holds is still your call, not the model's.
 
 ## Where the detector will plug in
 

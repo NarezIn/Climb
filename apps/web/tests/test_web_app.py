@@ -166,6 +166,55 @@ def test_end_to_end_synthetic_route_yields_an_animatable_beta(
     assert "r6" in (last["hold_ids"]["left_hand"], last["hold_ids"]["right_hand"])
 
 
+def test_foot_only_holds_are_never_grabbed(
+    client: TestClient, uploaded_route: str, plan_payload: dict
+) -> None:
+    """Marking the left column foot-only keeps every hand off it, end to end."""
+    for hold in plan_payload["holds"]:
+        if hold["hold_id"].startswith("l"):
+            hold["hold_type"] = "foothold"
+    plan_payload |= {
+        "route_id": uploaded_route,
+        "start_hold_ids": ["r2"],
+        "finish_hold_id": "r6",
+    }
+
+    body = client.post("/api/plan", json=plan_payload).json()
+
+    assert body["found"] is True, body["reason"]
+    for pose in body["beta"]["poses"]:
+        assert not pose["hold_ids"]["left_hand"].startswith("l")
+        assert not pose["hold_ids"]["right_hand"].startswith("l")
+
+
+def test_a_foot_only_finish_hold_is_refused(
+    client: TestClient, uploaded_route: str, plan_payload: dict
+) -> None:
+    """The hands must use the finish, so marking it foot-only is a 422."""
+    for hold in plan_payload["holds"]:
+        if hold["hold_id"] == "r6":
+            hold["hold_type"] = "foothold"
+    plan_payload |= {"route_id": uploaded_route}
+
+    response = client.post("/api/plan", json=plan_payload)
+
+    assert response.status_code == 422
+    assert "foot-only" in response.json()["detail"]
+
+
+def test_the_beta_tops_out_with_both_hands_matched(
+    client: TestClient, uploaded_route: str, plan_payload: dict
+) -> None:
+    """A send means controlling the finish hold with both hands."""
+    plan_payload |= {"route_id": uploaded_route}
+
+    body = client.post("/api/plan", json=plan_payload).json()
+
+    assert body["found"] is True, body["reason"]
+    last = body["beta"]["poses"][-1]["hold_ids"]
+    assert last["left_hand"] == last["right_hand"] == "r6"
+
+
 def test_store_upload_round_trips_without_the_app(
     web_paths: WebPaths, photo_bytes: bytes
 ) -> None:

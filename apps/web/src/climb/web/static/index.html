@@ -66,6 +66,7 @@
       <select id="hold-type">
         <option>jug</option><option>crimp</option><option>sloper</option>
         <option>pinch</option><option>pocket</option><option>edge</option>
+        <option>foothold</option>
       </select>
     </div>
     <div class="row">
@@ -77,6 +78,11 @@
       <span><span class="swatch" style="background:#4caf50"></span>start</span>
       <span><span class="swatch" style="background:#e94b6b"></span>finish</span>
       <span><span class="swatch" style="background:#ff9800"></span>hold</span>
+      <span><span class="swatch" style="background:#4a9cf7"></span>foot only</span>
+    </div>
+    <div class="row" style="font-size:11px;color:#888;display:block">
+      Mark a hold <b>foothold</b> when it is too small to grab — feet may use it, hands
+      may not. Placing one on blank wall is how you tell the planner a smear is available.
     </div>
 
     <h2>3. Scale</h2>
@@ -107,7 +113,8 @@
   <div id="main">
     <div id="hint">
       Click the photo to place a hold &middot; click a hold to select it &middot;
-      <b>1-6</b> set type &middot; <b>S</b> start &middot; <b>F</b> finish &middot; <b>Del</b> remove
+      <b>1-7</b> set type (<b>7</b> = foot only) &middot; <b>S</b> start &middot; <b>F</b> finish &middot;
+      <b>Del</b> remove
     </div>
     <div id="canvas-wrap"><canvas id="canvas"></canvas></div>
     <div id="transport">
@@ -127,7 +134,11 @@
 // Hold positions are always in IMAGE pixels; the canvas draws at `view`
 // scale and converts on the way in and out. y grows downward everywhere,
 // matching the planner.
-const TYPES = ["jug", "crimp", "sloper", "pinch", "pocket", "edge"];
+const TYPES = ["jug", "crimp", "sloper", "pinch", "pocket", "edge", "foothold"];
+// Feet may use any hold; hands may not use these. Mirrors FOOT_ONLY_TYPES in
+// climb.core.route, which is what the planner actually enforces.
+const FOOT_ONLY_TYPES = ["foothold"];
+const isFootOnly = (hold) => FOOT_ONLY_TYPES.includes(hold.hold_type);
 const HOLD_RADIUS = 9;          // screen px
 const MS_PER_MOVE = 1100;       // animation speed
 
@@ -225,8 +236,15 @@ window.addEventListener("mouseup", () => {
 
 window.addEventListener("keydown", (event) => {
   if (["INPUT", "SELECT", "TEXTAREA"].includes(event.target.tagName)) return;
-  if (event.key >= "1" && event.key <= "6" && selected >= 0) {
-    holds[selected].hold_type = TYPES[+event.key - 1]; clearBeta();
+  if (event.key >= "1" && event.key <= "7" && selected >= 0) {
+    holds[selected].hold_type = TYPES[+event.key - 1];
+    // Retyping a start/finish hold as foot-only would contradict itself.
+    if (isFootOnly(holds[selected])) {
+      const id = holds[selected].hold_id;
+      startIds = startIds.filter(h => h !== id);
+      if (finishId === id) finishId = null;
+    }
+    clearBeta();
   } else if (event.key === "s" || event.key === "S") { toggleStart(); }
   else if (event.key === "f" || event.key === "F") { toggleFinish(); }
   else if (event.key === "Delete" || event.key === "Backspace") { deleteSelected(); }
@@ -235,9 +253,20 @@ window.addEventListener("keydown", (event) => {
   draw(); refresh();
 });
 
+// The hands have to use the start and the finish, so a foot-only hold can be
+// neither — the planner rejects it, and it is friendlier to say so here.
+function rejectFootOnly(hold, role) {
+  if (!isFootOnly(hold)) return false;
+  setStatus(`that hold is marked foot-only, so it cannot be the ${role} — the hands have to use it`,
+            true);
+  return true;
+}
+
 function toggleStart() {
   if (selected < 0) return;
-  const id = holds[selected].hold_id;
+  const hold = holds[selected];
+  if (!startIds.includes(hold.hold_id) && rejectFootOnly(hold, "start")) return;
+  const id = hold.hold_id;
   if (startIds.includes(id)) startIds = startIds.filter(h => h !== id);
   else { startIds.push(id); if (startIds.length > 2) startIds.shift(); }
   clearBeta();
@@ -245,8 +274,9 @@ function toggleStart() {
 
 function toggleFinish() {
   if (selected < 0) return;
-  const id = holds[selected].hold_id;
-  finishId = finishId === id ? null : id;
+  const hold = holds[selected];
+  if (finishId !== hold.hold_id && rejectFootOnly(hold, "finish")) return;
+  finishId = finishId === hold.hold_id ? null : hold.hold_id;
   clearBeta();
 }
 
@@ -436,19 +466,24 @@ function drawHolds() {
   holds.forEach((hold, i) => {
     const x = hold.x * view, y = hold.y * view;
     const isStart = startIds.includes(hold.hold_id), isFinish = finishId === hold.hold_id;
+    // Foot-only holds are drawn smaller and blue: they are usually the small
+    // chips, and it has to be obvious at a glance which ones a hand can use.
+    const footOnly = isFootOnly(hold);
+    const radius = footOnly ? HOLD_RADIUS - 3 : HOLD_RADIUS;
+    const colour = isFinish ? "#e94b6b" : isStart ? "#4caf50" : footOnly ? "#4a9cf7" : "#ff9800";
     ctx.beginPath();
-    ctx.arc(x, y, HOLD_RADIUS, 0, Math.PI * 2);
-    ctx.fillStyle = isFinish ? "#e94b6b66" : isStart ? "#4caf5066" : "#ff980044";
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.fillStyle = colour + "55";
     ctx.fill();
     ctx.lineWidth = i === selected ? 3 : 2;
-    ctx.strokeStyle = isFinish ? "#e94b6b" : isStart ? "#4caf50" : "#ff9800";
+    ctx.strokeStyle = colour;
     ctx.stroke();
     if (i === selected) {
       ctx.strokeStyle = "#fff"; ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.arc(x, y, HOLD_RADIUS + 4, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.arc(x, y, radius + 4, 0, Math.PI * 2); ctx.stroke();
     }
     ctx.fillStyle = "#fff"; ctx.font = "10px sans-serif";
-    ctx.fillText(hold.hold_type[0].toUpperCase(), x - 3, y + 3);
+    ctx.fillText(footOnly ? "f" : hold.hold_type[0].toUpperCase(), x - 3, y + 3);
   });
 }
 

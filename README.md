@@ -187,6 +187,18 @@ and watch a stick figure with your proportions climb it.
 uv run python apps/web/scripts/serve.py       # open http://127.0.0.1:8100
 ```
 
+**Restart the server after changing any Python.** `index.html` is read from
+disk per request, so page edits show up on a browser refresh — but the Python
+is loaded once, at startup. A server left running across a code change serves
+the new page from old code, which surfaces as the API rejecting something the
+page just offered you. (There is no `--reload` flag on purpose: uvicorn's
+StatReload logs "Reloading…" on Windows without respawning the worker, so it
+keeps serving stale code while looking like it reloaded.)
+
+For a container, the ASGI entry point is
+`climb.web.app:create_default_app --factory`, with `CLIMB_WEB_DATA_ROOT`
+pointing at the upload directory.
+
 In the page, in order:
 
 1. **Photo** — pick a route photo. It is normalized and stored under

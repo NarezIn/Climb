@@ -18,6 +18,7 @@ same protocol and this module does not change.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
@@ -35,6 +36,9 @@ STATIC_DIR = Path(__file__).parent / "static"
 
 # Uploads are capped so a stray large file cannot fill the disk.
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+
+# Where create_default_app() looks for the upload directory.
+DATA_ROOT_ENV = "CLIMB_WEB_DATA_ROOT"
 
 
 class UploadResponse(BaseModel):
@@ -118,6 +122,24 @@ class PlanResponse(BaseModel):
     moves: list[MoveView] = Field(default_factory=list)
     states_explored: int = 0
     reach_note: str = ""
+
+
+def create_default_app() -> FastAPI:
+    """
+    Build the app from the environment — the ASGI deployment entry point.
+
+    An ASGI server given an import string (``climb.web.app:create_default_app
+    --factory``) constructs the app itself, so the upload directory comes
+    through the CLIMB_WEB_DATA_ROOT environment variable rather than an
+    argument. Local use goes through apps/web/scripts/serve.py instead.
+
+    Returns:
+        FastAPI: The configured application.
+    """
+    root = os.environ.get(DATA_ROOT_ENV)
+    paths = WebPaths(Path(root)) if root else WebPaths()
+    paths.ensure_dirs()
+    return create_app(paths)
 
 
 def create_app(paths: WebPaths | None = None, options: SearchOptions | None = None) -> FastAPI:
